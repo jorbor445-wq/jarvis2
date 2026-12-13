@@ -38,7 +38,7 @@ class MainActivity : Activity(), RecognitionListener {
     private var listening = false
     private var awakeUntil = 0L
     private val prefs by lazy { getSharedPreferences("jarvis", MODE_PRIVATE) }
-    private val wake = Regex("(?i)\\b(jarvis|yarvis|jarbis|harvis|jarvi)\\b[,.]?")
+    private val wake = Regex("(?i)\\b(j|y|h|g|ch)?[aá]r[vb]i[sz]\\b[,.]?")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,10 +86,11 @@ class MainActivity : Activity(), RecognitionListener {
             return
         }
         rec = SpeechRecognizer.createSpeechRecognizer(this).also { it.setRecognitionListener(this) }
+        add("Listo. Di: Jarvis, y tu pregunta.")
     }
 
     private fun askKey() {
-        val et = EditText(this).apply { hint = "Clave de la API de Mistral"; setSingleLine() }
+        val et = EditText(this).apply { hint = "Clave de la API (Groq)"; setSingleLine() }
         AlertDialog.Builder(this)
             .setTitle("Clave de la API")
             .setView(et)
@@ -136,6 +137,9 @@ class MainActivity : Activity(), RecognitionListener {
     override fun onError(error: Int) {
         listening = false
         rec?.cancel()
+        if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+            add("Micro: error $error")
+        }
         ui.postDelayed({ listen() }, 400)
     }
 
@@ -145,6 +149,7 @@ class MainActivity : Activity(), RecognitionListener {
             ?.firstOrNull()?.trim().orEmpty()
         val awake = System.currentTimeMillis() < awakeUntil
         if (said.isEmpty() || (!awake && !wake.containsMatchIn(said))) {
+            if (said.isNotEmpty()) add("Oí: $said (empieza diciendo Jarvis)")
             ui.postDelayed({ listen() }, 150)
             return
         }
@@ -166,6 +171,8 @@ class MainActivity : Activity(), RecognitionListener {
     private fun chat(q: String): String {
         val key = prefs.getString("key", "") ?: ""
         if (key.isBlank()) return "Falta la clave de la API. Mantén pulsado el texto de abajo para ponerla."
+        val groq = key.startsWith("gsk_")
+        val url = if (groq) "https://api.groq.com/openai/v1/chat/completions" else "https://api.mistral.ai/v1/chat/completions"
         history.add("user" to q)
         while (history.size > 12) history.removeAt(0)
         val msgs = JSONArray().put(
@@ -175,22 +182,25 @@ class MainActivity : Activity(), RecognitionListener {
             )
         )
         history.forEach { msgs.put(JSONObject().put("role", it.first).put("content", it.second)) }
+        val model = if (groq) "llama-3.3-70b-versatile" else "mistral-small-latest"
         val body = JSONObject()
-            .put("model", "mistral-small-latest")
+            .put("model", model)
             .put("messages", msgs)
             .put("max_tokens", 300)
-        val c = URL("https://api.mistral.ai/v1/chat/completions").openConnection() as HttpURLConnection
+        val c = URL(url).openConnection() as HttpURLConnection
         c.requestMethod = "POST"
         c.doOutput = true
         c.connectTimeout = 15000
         c.readTimeout = 30000
         c.setRequestProperty("Content-Type", "application/json")
+        c.setRequestProperty("User-Agent", "Jarvis/0.1")
         c.setRequestProperty("Authorization", "Bearer $key")
         c.outputStream.use { it.write(body.toString().toByteArray()) }
         val code = c.responseCode
         if (code !in 200..299) {
             return when (code) {
                 401 -> "La clave de la API no es válida. Mantén pulsado el texto de abajo para cambiarla."
+                402 -> "Ese proveedor pide pago. Usa una clave gratuita de Groq."
                 429 -> "Demasiadas peticiones, espera un momento."
                 else -> "Error $code del servidor."
             }
